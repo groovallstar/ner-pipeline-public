@@ -199,3 +199,75 @@ def _one(caplog, name):
     recs = [rec for rec in caplog.records if rec.name == name]
     assert len(recs) == 1, f'expected 1 record, got {len(recs)}'
     return recs[0]
+
+
+def test_path_controls_are_escaped_in_request_log(caplog):
+    """인코딩된 개행·제어문자도 로그에서는 한 줄로 추적할 수 있다."""
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
+        response = _client().get('/missing%0A%0D%09%1B%C2%85%E2%80%A8tail')
+    assert response.status_code == 404
+    msg = _one(caplog, _MW_LOGGER).getMessage()
+    assert all(char.isprintable() for char in msg)
+    assert '/missing' in msg and 'tail' in msg
+    assert r'\n' in msg and r'\r' in msg
+
+
+def test_request_id_controls_cannot_inject_logs_or_response_headers(caplog):
+    """헤더에서 온 제어문자는 응답과 로그에서 같은 안전한 ID로 바뀐다."""
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
+        response = _client().get('/missing', headers={
+            'X-Request-ID': b'trace\n\r\t\x1b\x85tail'})
+    assert response.status_code == 404
+    rid = response.headers['x-request-id']
+    assert rid.isprintable()
+    assert rid.startswith('trace') and rid.endswith('tail')
+    assert 'rid=' + rid in _one(caplog, _MW_LOGGER).getMessage()
+
+
+def test_long_path_log_is_bounded_without_changing_response(caplog):
+    """긴 미존재 URL이 로그 한 줄을 무한히 늘리지 않는다."""
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
+        response = _client().get('/' + 'x' * 20000,
+                                 headers={'X-Request-ID': 'trace-42'})
+    assert response.status_code == 404
+    assert response.headers['x-request-id'] == 'trace-42'
+    msg = _one(caplog, _MW_LOGGER).getMessage()
+    assert len(msg) < 2200
+    assert '...' in msg and 'rid=trace-42' in msg
+
+
+def test_request_id_existing_length_limit_is_preserved():
+    response = _client().get('/missing', headers={'X-Request-ID': 'x' * 1000})
+    assert response.headers['x-request-id'] == 'x' * 64
+
+
+def test_expanded_controls_remain_bounded(caplog):
+    """이스케이프가 길이를 늘려도 로그와 응답 ID 상한을 유지한다."""
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
+        response = _client().get('/' + '%1B' * 3000, headers={
+            'X-Request-ID': b'\x1b' * 64})
+    assert response.status_code == 404
+    rid = response.headers['x-request-id']
+    assert len(rid) <= 64 and rid.isprintable()
+    msg = _one(caplog, _MW_LOGGER).getMessage()
+    assert len(msg) < 2200 and msg.isprintable()
+    assert 'rid=' + rid in msg
+
+
+def test_truncated_request_id_is_valid_for_h11_response():
+    import h11
+
+    original = b'x' * 63 + b' tail'
+    h11.Request(method='GET', target='/', headers=[
+        (b'host', b'testserver'), (b'x-request-id', original)])
+    response = _client().get('/missing', headers={'X-Request-ID': original})
+    h11.Response(status_code=response.status_code, headers=response.headers.raw)
+    assert response.headers['x-request-id'] == 'x' * 63
+
+
+def test_invisible_combining_mark_is_escaped(caplog):
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
+        _client().get('/missing%CD%8Fend')
+    msg = _one(caplog, _MW_LOGGER).getMessage()
+    assert '\u034f' not in msg
+    assert r'\u034f' in msg

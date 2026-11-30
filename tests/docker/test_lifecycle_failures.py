@@ -21,6 +21,7 @@ with open(os.environ['DOCKER_STUB_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\\n')
 if 'config' in args:
     print(json.dumps({'name': 'ner-server', 'services': {'ner-server': {
+        'environment': {'NER_SERVER_API_KEY': 'fixture-only'},
         'container_name': 'ner-server', 'ports': [{'published': '8008'}],
     }}}))
     sys.exit(0)
@@ -82,7 +83,8 @@ def test_server_start_stops_on_failure(run_script, command):
     assert proc.returncode == 17
     assert f'Docker failure: ner-server {command} (17)' in proc.stderr
     assert '/health' not in proc.stdout
-    assert not any('config' in call for call in calls)
+    assert len([call for call in calls if 'config' in call]) == 1
+    assert 'config' in calls[0]
     if command == 'down':
         assert not any('up' in call for call in calls)
 
@@ -109,9 +111,10 @@ def test_server_stop_reports_success(run_script, args, project):
 def test_server_start_runs_up_after_successful_cleanup(run_script, args, build):
     proc, calls = run_script('server/start.sh', *args)
     assert proc.returncode == 0, proc.stderr
-    assert 'down' in calls[0]
-    assert 'up' in calls[1]
-    assert ('--build' in calls[1]) is build
+    assert 'config' in calls[0]
+    assert 'down' in calls[1]
+    assert 'up' in calls[2]
+    assert ('--build' in calls[2]) is build
     assert '/health' in proc.stdout
 
 

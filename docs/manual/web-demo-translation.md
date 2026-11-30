@@ -249,11 +249,19 @@ flowchart TD
 크기 상한은 `/v1/ner` 과 같은 `max_chars` 를 재사용한다(`_check_text`). 동기
 번역 호출은 `run_in_threadpool` 로 감싸 이벤트 루프를 막지 않는다.
 
+백엔드의 2xx 응답이라도 content가 누락되거나 null이면 일반 503으로 처리한다.
+문자열 content만 허용하며 유효한 빈 문자열은 기존처럼 처리한다.
+
 ### 6.2 `GET /v1/translate/status`
+
+`/v1/translate`와 같은 키 정책을 적용한다. `NER_SERVER_API_KEY`가 설정되면
+`X-API-Key`가 없거나 틀린 요청은 백엔드 조회 전에 401로 거부한다. 키 없는
+loopback 사용은 기존대로 허용하며 `/health`의 인증 예외는 유지한다.
 
 `{enabled, available}` 를 낸다. `enabled` 는 서버 토글, `available` 은 번역
 엔드포인트 liveness 다. UI 가 페이지 로드 시 1회 조회해 버튼을 켜거나 끄며,
-폴링하지 않는다.
+폴링하지 않는다. 모델 목록 응답의 data가 배열이 아니면 available=false로
+처리한다. 유효한 빈 배열은 허용하며 특정 모델의 로드·품질 판정을 뜻하지 않는다.
 
 ### 6.3 웹 UI 쪽 배선
 

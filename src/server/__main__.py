@@ -62,6 +62,7 @@ def main() -> None:
     config.port = args.port
     config.model_root = args.model_root
 
+    config.validate_access()
     _configure_logging(config)
 
     registry = ModelRegistry.load(config)

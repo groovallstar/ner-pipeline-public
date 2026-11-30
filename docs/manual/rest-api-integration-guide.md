@@ -7,12 +7,14 @@
 
 | **항목**       | **값**                                |
 | ------------ | ------------------------------------ |
-| 프로토콜         | HTTP/1.1, JSON                       |
-| Base URL     | `http://110.14.221.232:8008`         |
+| 프로토콜         | HTTPS, JSON                         |
+| Base URL     | 운영 담당자가 전달한 보호된 HTTPS URL |
 | Content-Type | `application/json` (요청·응답 공통, UTF-8) |
 
-인증을 사용하는 배포에서는 전달받은 API 키를 `X-API-Key` 헤더에 넣어 요청합니다.
-키가 없거나 일치하지 않으면 HTTP 401을 반환합니다.
+공유 배포에서는 인증이 필수이므로 전달받은 API 키를 `X-API-Key` 헤더에 넣어 요청합니다.
+키가 없거나 일치하지 않으면 HTTP 401을 반환합니다. 실제 키와 텍스트를 공유망의
+평문 HTTP 주소로 보내지 마세요. 이 문서는 운영 주소나 TLS 상태를 검증한 결과가
+아니며, 접속 URL과 인증서는 운영 담당자에게 확인해야 합니다.
 
 ## 2. 엔드포인트
 
@@ -132,6 +134,7 @@
 | **상태**  | **발생 조건**                               | **대응**                      |
 | ------- | --------------------------------------- | --------------------------- |
 | **400** | `text`·`texts` 택일 위반, 또는 지원 외 `lang` 명시 | 요청 형식 수정                    |
+| **401** | API 키 누락·빈 값·불일치 | 키 주입과 권한 확인 후 재요청 |
 | **404** | 존재하지 않는 경로로 요청                          | 엔드포인트 경로 확인                 |
 | **405** | 경로는 맞으나 메서드 불일치                         | `Allow` 헤더의 메서드 재요청         |
 | **413** | 요청 바디·텍스트·배치 크기 한도를 초과했습니다.             | 입력을 나눠 재전송                  |
@@ -168,13 +171,17 @@
 
 ## 7. 호출 및 응답 예시 (curl)
 
-아래 `# →`는 응답 구조를 설명하는 예시이며, 현재 배포에서 재측정한 결과가 아닙니다. 실제 개체 추출 결과는 모델과 임계값에 따라 달라질 수 있습니다. `{host}`·`{port}`를 실제 값으로 바꿉니다. 앞의 단일·배치 JSON 응답도 구조 예시입니다.
+아래 `# →`는 응답 구조를 설명하는 예시이며, 현재 배포에서 재측정한 결과가 아닙니다. 실제 개체 추출 결과는 모델과 임계값에 따라 달라질 수 있습니다. `NER_API_URL`에는 전달받은 HTTPS URL을, `NER_AUTH_HEADERS`에는 비밀 관리 도구로
+준비한 헤더 파일 경로를 지정합니다. 헤더 파일은 `X-API-Key` 값을 포함하며
+소유자만 읽을 수 있게 하고 소스·로그에 기록하지 않습니다. 키 값을 curl 인자에
+직접 넣지 않도록 파일에서 읽습니다. 앞의 단일·배치 JSON 응답도 구조 예시입니다.
 
 ### 7.1 정상 응답
 
 ```bash
 # 단일 — 언어 자동 감지(일본어)
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' \
   -d '{"text":"織田信長は東京都千代田区に住んでいた。"}'
 # → {"lang":"ja","entities":[
@@ -182,7 +189,8 @@ curl -s -X POST 'http://{host}:{port}/v1/ner' \
 #      {"label":"LOC","start_char":5,"end_char":12,"text":"東京都千代田区"}]}
 
 # 배치 — 혼합 언어(텍스트별 감지)
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' \
   -d '{"texts":["トヨタは日本の会社です。","Hà Nội là thủ đô."]}'
 # → {"results":[
@@ -193,7 +201,8 @@ curl -s -X POST 'http://{host}:{port}/v1/ner' \
 #        {"label":"LOC","start_char":0,"end_char":6,"text":"Hà Nội"}]}]}
 
 # 언어 명시(자동 감지 대신 직접 지정)
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' \
   -d '{"text":"アップルは2007年にiPhoneを発売した。","lang":"ja"}'
 # → {"lang":"ja","entities":[
@@ -204,23 +213,38 @@ curl -s -X POST 'http://{host}:{port}/v1/ner' \
 ### 7.2 오류 응답
 
 ```bash
+# 401 — 인증 헤더 누락
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H 'Content-Type: application/json' -d '{"text":"hello","lang":"en"}'
+# → {"error":{"status":401,"message":"invalid or missing API key"}}
+
+# 401 — 아래 값은 실제 키가 아닌 오류 확인용 합성 값입니다.
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H 'X-API-Key: invalid-example-key' \
+  -H 'Content-Type: application/json' -d '{"text":"hello","lang":"en"}'
+# → {"error":{"status":401,"message":"invalid or missing API key"}}
+
 # 400 — text·texts 를 둘 다 안 보냄(택일 위반)
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' -d '{}'
 # → {"error":{"status":400,"message":"provide exactly one of 'text' or 'texts'"}}
 
 # 400 — 지원하지 않는 lang 명시
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' -d '{"text":"a","lang":"th"}'
 # → {"error":{"status":400,"message":"unsupported lang 'th'"}}
 
 # 413 — 아래 자리표시자를 실제 20,001자 이상 문자열로 바꿔야 발생합니다.
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' -d '{"text":"<20,001자 이상 텍스트>"}'
 # → {"error":{"status":413,"message":"text exceeds max_chars (20000)"}}
 
 # 422 — 타입 오류(texts 가 리스트가 아님)
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' -d '{"texts":5}'
 # → {"error":{"status":422,"message":"request validation failed (1 error(s))"}}
 
@@ -232,7 +256,18 @@ curl -s -X POST 'http://{host}:{port}/v1/ner' \
 # → {"error":{"status":429,"message":"acquire timed out (10.0s)"}}
 
 # 503 — 요청 언어 모델이 아직 로드되지 않음
-curl -s -X POST 'http://{host}:{port}/v1/ner' \
+curl --proto '=https' -sS -X POST "${NER_API_URL:?Set NER_API_URL}/v1/ner" \
+  -H "@${NER_AUTH_HEADERS:?Set NER_AUTH_HEADERS}" \
   -H 'Content-Type: application/json' -d '{"text":"東京","lang":"ja"}'
 # → {"error":{"status":503,"message":"model for lang 'ja' is not loaded"}}
+```
+
+### 7.3 키 없는 로컬 개발
+
+무인증 예제는 `NER_SERVER_API_KEY`를 설정하지 않은 호스트 loopback 실행에만
+해당합니다. 키가 필수인 Docker 배포나 공유 proxy에 이 예제를 적용하지 않습니다.
+
+```bash
+curl -sS http://127.0.0.1:8008/v1/ner \
+  -H 'Content-Type: application/json' -d '{"text":"hello","lang":"en"}'
 ```

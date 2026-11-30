@@ -27,8 +27,8 @@ class ServerConfig:
     max_concurrency: int = 8       # 동시 추론 상한(전역 세마포어)
     max_queue: int = 32            # 대기 큐 깊이 상한(초과 시 429)
     acquire_timeout_s: float = 10.0  # 세마포어 대기 타임아웃(초과 429)
-    api_key: Optional[str] = None  # None 이면 인증 비활성
-    host: str = '0.0.0.0'
+    api_key: Optional[str] = None  # loopback 에서만 미설정 허용
+    host: str = '127.0.0.1'
     port: int = 8008
     log_level: str = 'INFO'        # 루트 로그 레벨(DEBUG 로 요청별 상세 켬)
     log_file: str = '/tmp/ner-server.log'  # 회전 파일 로그 경로(빈 값=stderr만)
@@ -41,7 +41,7 @@ class ServerConfig:
     translate_model: str = ''      # 활성 시 필수 — "무슨 모델"
     translate_max_concurrency: int = 2  # 번역 동시 in-flight 상한(초과 429)
     translate_base_url: Optional[str] = None  # 활성 시 필수 — 원격 엔드포인트
-    translate_api_key: Optional[str] = None   # OpenAI 호환 키(vLLM 은 불필요)
+    translate_api_key: Optional[str] = None   # OpenAI 호환 백엔드 인증 키
     translate_timeout_s: Optional[float] = None  # LLM 호출 타임아웃(초)
 
     @classmethod
@@ -81,7 +81,7 @@ class ServerConfig:
             max_queue=_int('NER_SERVER_MAX_QUEUE', 32),
             acquire_timeout_s=_float('NER_SERVER_ACQUIRE_TIMEOUT_S', 10.0),
             api_key=os.environ.get('NER_SERVER_API_KEY') or None,
-            host=os.environ.get('NER_SERVER_HOST', '0.0.0.0'),
+            host=os.environ.get('NER_SERVER_HOST', '127.0.0.1'),
             port=_int('NER_SERVER_PORT', 8008),
             log_level=os.environ.get('NER_SERVER_LOG_LEVEL', 'INFO'),
             log_file=os.environ.get(
@@ -94,6 +94,17 @@ class ServerConfig:
             translate_api_key=_opt('NER_SERVER_TRANSLATE_API_KEY'),
             translate_timeout_s=_opt_float('NER_SERVER_TRANSLATE_TIMEOUT_S'),
         )
+
+    def validate_access(self) -> None:
+        """숫자 loopback 주소 이외에는 인증 키를 요구한다."""
+        if self.api_key is not None and self.api_key != self.api_key.strip():
+            raise ValueError(
+                'NER_SERVER_API_KEY must not have leading or '
+                'trailing whitespace')
+        if self.host not in ('127.0.0.1', '::1'):
+            if not self.api_key or not self.api_key.strip():
+                raise ValueError(
+                    'NER_SERVER_API_KEY is required for non-loopback binding')
 
     def model_dir(self, lang: str) -> str:
         """언어별 HF 모델 디렉토리 경로."""

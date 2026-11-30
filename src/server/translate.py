@@ -20,12 +20,82 @@ nonce 는 출력에 남지 않아 클라이언트가 알 수 없으므로, 복�
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+import httpx
+
 logger = logging.getLogger(__name__)
+
+
+_BACKEND_LOG_SCOPE = ContextVar('translation_backend_logs', default=False)
+_BACKEND_LOG_NAMES = ('openai', 'httpx', 'httpcore')
+
+
+def _is_backend_logger(name: str) -> bool:
+    return any(name == prefix or name.startswith(prefix + '.')
+               for prefix in _BACKEND_LOG_NAMES)
+
+
+class _BackendLogFilter(logging.Filter):
+    """현재 번역 호출의 SDK 진단만 막고 다른 호출의 로그 정책은 보존한다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (_BACKEND_LOG_SCOPE.get() and
+                    _is_backend_logger(record.name))
+
+
+_BACKEND_LOG_FILTER = _BackendLogFilter()
+
+
+@contextmanager
+def _private_backend_logs():
+    """발신 로거와 현재 출력 핸들러 양쪽에서 하위 DEBUG도 차단한다."""
+    loggers = list(logging.Logger.manager.loggerDict.values())
+    handlers = set(logging.getLogger().handlers)
+    for current in loggers:
+        if (isinstance(current, logging.Logger) and
+                _is_backend_logger(current.name)):
+            current.addFilter(_BACKEND_LOG_FILTER)
+            handlers.update(current.handlers)
+    for handler in handlers:
+        handler.addFilter(_BACKEND_LOG_FILTER)
+    token = _BACKEND_LOG_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _BACKEND_LOG_SCOPE.reset(token)
+
+
+def _validate_backend_config(base_url: str) -> None:
+    """인증 우선순위를 바꾸는 외부 입력과 잘못된 URL을 값 없이 거부한다."""
+    try:
+        url = httpx.URL(base_url)
+        if url.scheme not in ('http', 'https') or not url.host or url.userinfo:
+            raise ValueError
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError('Invalid translation backend URL configuration') \
+            from None
+    for line in os.environ.get('OPENAI_CUSTOM_HEADERS', '').splitlines():
+        name, separator, _ = line.partition(':')
+        if separator and name.strip().lower() == 'authorization':
+            raise ValueError(
+                'Authorization in OPENAI_CUSTOM_HEADERS is not supported '
+                'for translation')
+
+
+def _log_backend_error(operation: str, exc: Exception) -> None:
+    """upstream 본문·URL 대신 오류 종류와 숫자 상태만 기록한다."""
+    status = getattr(exc, 'status_code', None)
+    logger.warning('translation backend %s failed error_type=%s status=%s',
+                   operation, type(exc).__name__,
+                   status if isinstance(status, int) else None)
+
 
 # 마스킹(원문 그대로 보존) 대상 = canonical PII 5종. 고유명사는 마스킹하지
 # 않고 번역기가 한글 음차한다.
@@ -148,13 +218,27 @@ class LLMTranslator:
                  api_key: Optional[str] = None, timeout_s: float = 30.0,
                  temperature: float = 0.0,
                  max_tokens: int = 2048) -> None:
+        _validate_backend_config(base_url)
+        # SDK 최초 import가 명시적으로 설정된 더 엄격한 레벨을 낮추지 않는다.
+        levels = {name: logging.getLogger(name).level
+                  for name in _BACKEND_LOG_NAMES}
         from openai import OpenAI
-        self._client = OpenAI(base_url=base_url, api_key=api_key or 'none',
-                              timeout=timeout_s)
+        for name, level in levels.items():
+            current = logging.getLogger(name)
+            if level and current.level < level:
+                current.setLevel(level)
+        try:
+            with _private_backend_logs():
+                self._client = OpenAI(base_url=base_url,
+                                      api_key=api_key or 'none',
+                                      timeout=timeout_s)
+        except (httpx.InvalidURL, ValueError):
+            raise ValueError('Invalid translation backend configuration') \
+                from None
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
-        logger.info('LLMTranslator ready: %s @ %s', model, base_url)
+        logger.info('LLMTranslator ready')
 
     def available(self) -> bool:
         """번역 백엔드(vLLM 등) liveness — 짧은 타임아웃으로 1회 확인한다.
@@ -163,10 +247,13 @@ class LLMTranslator:
         모델 목록 조회가 성공하면 가용으로 본다.
         """
         try:
-            self._client.with_options(timeout=3.0).models.list()
+            with _private_backend_logs():
+                page = self._client.models.list(timeout=3.0)
+                if not isinstance(page.data, list):
+                    raise ValueError('Invalid model list response')
             return True
         except Exception as exc:  # noqa: BLE001 - 미가용을 False 로 흡수
-            logger.warning('translation backend not available: %s', exc)
+            _log_backend_error('availability check', exc)
             return False
 
     def translate(self, text: str, lang: str,
@@ -180,17 +267,21 @@ class LLMTranslator:
         prompt = _PROMPT_TEMPLATE.format(
             lang_name=LANG_NAME.get(lang, lang), text=masked)
         try:
-            resp = self._client.chat.completions.create(
-                model=self._model,
-                messages=[{'role': 'user', 'content': prompt}],
-                temperature=self._temperature, max_tokens=self._max_tokens,
-            )
+            with _private_backend_logs():
+                resp = self._client.chat.completions.create(
+                    model=self._model,
+                    messages=[{'role': 'user', 'content': prompt}],
+                    temperature=self._temperature, max_tokens=self._max_tokens,
+                )
+                content = resp.choices[0].message.content
+                if not isinstance(content, str):
+                    raise ValueError('Invalid completion content')
+                raw = content.strip()
         except Exception as exc:  # noqa: BLE001 - 백엔드 오류를 한 종류로 흡수
-            # 원인(인증·타임아웃·모델명 오류 등)을 로그에 남기고 호출 측엔
-            # 일반 503 만 노출한다(내부 정보 비노출).
-            logger.warning('translation backend call failed: %s', exc)
-            raise TranslationUnavailable(str(exc)) from exc
-        raw = (resp.choices[0].message.content or '').strip()
+            # upstream 본문을 예외 메시지나 로그로 전달하지 않는다.
+            _log_backend_error('translation', exc)
+            raise TranslationUnavailable('translation backend unavailable') \
+                from None
         restored, n_ok, n_drop = _restore(raw, id2val)
         if n_drop:
             logger.warning('translation dropped %d/%d PII sentinel(s)',

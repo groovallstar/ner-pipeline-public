@@ -13,7 +13,7 @@ import 하지 않는다.
 ## 기동
 
 ```bash
-uv run python -m server                 # 0.0.0.0:8008, /data/ner 로드
+uv run python -m server                 # 127.0.0.1:8008, /data/ner 로드
 uv run python -m server --host 127.0.0.1 --port 9000 --model-root /abs/root
 bash src/server/scripts/run_local.sh --port 9000   # 로컬 GPU 0 고정 기동
 ```
@@ -24,7 +24,7 @@ bash src/server/scripts/run_local.sh --port 9000   # 로컬 GPU 0 고정 기동
 배치 char 합산 — 요청당 작업량 가드)·`MAX_BODY_BYTES`(2MB, 요청 바디 바이트
 상한 — 파싱 전 전송 계층 가드)·`MAX_CONCURRENCY`(8, 동시 추론 상한)·
 `MAX_QUEUE`(32, 대기 큐 깊이)·`ACQUIRE_TIMEOUT_S`(10, 세마포어 대기 타임아웃
-초)·`API_KEY`(미설정 시 인증 off)·`LOG_LEVEL`(INFO, `DEBUG` 로 요청별 상세
+초)·`API_KEY`(호스트의 숫자 loopback에서만 생략 가능)·`LOG_LEVEL`(INFO, `DEBUG` 로 요청별 상세
 켬)·`LOG_FILE`(주간 회전 파일 로그 경로·일주일 보관, 기본
 `/tmp/ner-server.log`·빈 값=stderr만)·`HOST`·`PORT`.
 
@@ -36,13 +36,84 @@ bash src/server/scripts/run_local.sh --port 9000   # 로컬 GPU 0 고정 기동
 컨테이너 배포(내부망 별도 프로세스 소비자용)는 `docker/server/`(compose +
 라이프사이클 + `.env.example`; 상세: `docker/server/AGENTS.md`).
 
+## 배포 접근 설정
+
+호스트의 `uv run python -m server`와 `run_local.sh`는 기본적으로
+`127.0.0.1`에 바인딩한다. 키 없는 웹 데모는 이 로컬 실행에서 사용할 수 있다.
+`--host` 또는 `NER_SERVER_HOST`로 다른 주소를 지정하면
+`NER_SERVER_API_KEY`가 필요하며, 빈 값이나 공백뿐인 키는 기동을 거부한다. 키의 앞뒤에 ASCII·Unicode 공백이
+붙은 경우도 값을 trim하지 않고 거부한다.
+직접 ASGI 서버로 앱을 감쌀 때도 실제 바인딩 주소를 `ServerConfig.host`에
+전달해야 하며, 키 없는 로컬 서버를 프록시나 포트 전달로 공유하지 않는다.
+
+두 Docker Compose 서비스는 기본적으로 `127.0.0.1`에만 포트를 게시한다.
+NER 컨테이너는 내부적으로 `0.0.0.0`에 바인딩하므로 로컬 게시에서도
+`NER_SERVER_API_KEY`가 필수이다. 공유 NER 배포에서는 이 키를 주입하고
+`NER_SERVER_BIND_HOST`를 허용할 호스트 내부 IP로 설정한다.
+클라이언트는 `X-API-Key` 헤더를 보내야 한다. `/health`와 API 문서는 기존처럼
+인증 없이 조회하며, 웹 데모는 키 입력을 지원하지 않으므로 인증된 배포의
+추론에는 인증 헤더를 보내는 클라이언트를 사용한다.
+
+vLLM Compose와 두 모델 launcher는 `VLLM_API_KEY`를 필수로 요구한다.
+키는 명령행 인자가 아니라 컨테이너 환경변수로 전달한다. 모델 ID, GPU,
+8081/8082 포트와 Qwen prefix caching 설정은 기존과 같다. launcher는
+`config --format json` 실행을 공용 키 검증기에 맡겨 실효 키를 출력 없이
+확인한다. 검증기는 stdout을 프로세스 내부 파이프로 읽고 원문 stderr는 버린다.
+해석 실패에는 값 없는 진단과 원래 실패 코드를 반환한다. NER start도 같은
+검사를 수행하며, 누락·빈 값·공백뿐인 키와 앞뒤 공백이 붙은 키이면 기존
+컨테이너를 내리기 전에 중단한다. 키를 trim해서 다른 값으로 인증하지 않는다. 로컬 클라이언트도 `Authorization: Bearer` 인증이 필요하다.
+[vLLM의 인증 지원](https://docs.vllm.ai/en/v0.26.0/configuration/env_vars/)을 사용하며,
+인증은 네트워크 접근 제한을 대신하지 않는다.
+
+NER 컨테이너에서 호스트 vLLM으로 번역할 때는 다음을 설정한다.
+
+1. 호스트에서 `host-gateway`가 가리키는 Docker bridge IP를 확인하고
+   `VLLM_BIND_HOST`에 그 IP를 지정한다. 기본 loopback 게시에는 컨테이너가
+   접근할 수 없다. 공유 NIC나 `0.0.0.0` 대신 해당 bridge IP에만 게시하고,
+   호스트 방화벽에서 의도한 NER 클라이언트의 접근만 허용한다.
+2. `NER_SERVER_TRANSLATE_BASE_URL=http://host.docker.internal:8081/v1`과
+   실제 서빙 중인 `NER_SERVER_TRANSLATE_MODEL`을 지정한다. Qwen을 선택하면
+   포트는 `8082`이다. `NER_SERVER_TRANSLATE_ENABLED=true`로 활성화한다.
+3. `NER_SERVER_TRANSLATE_API_KEY`에 vLLM의 키를 주입한다. 이 키는 외부
+   클라이언트용 `NER_SERVER_API_KEY`와 별도로 관리한다. 모델 목록 조회와
+   번역 호출은 같은 인증 클라이언트를 사용한다.
+4. `/v1/models`를 Bearer 인증으로 조회하여 기대한 모델 이름을 확인하고,
+   NER `/health`의 `status: "ok"`를 확인한다. vLLM을 bridge IP에 게시한
+   경우 호스트에서도 localhost 대신 그 IP로 준비성을 확인한다.
+
+키는 셸 환경이나 커밋하지 않는 서비스별 `.env`에 주입한다. `.env`는 소유자만
+읽도록 제한하고 키를 소스나 로그에 넣지 않는다. `docker compose config`는
+키를 출력하고 `config --quiet`도 해석 오류에 키 값을 포함할 수 있다. 진단에는
+아래의 공용 `validate-api-key.py` 호출을 사용하여 정상 출력과 원문 오류를
+외부에 노출하지 않는다. 인증을 지원하는
+OpenAI 클라이언트에도 같은 vLLM 키를 전달해야 하며, 키를 고정한 기존 라벨러는
+인증 지원을 별도로 확인해야 한다. 증강/검증 CLI의 고정 키 소비자도 같은
+마이그레이션 관문에 포함한다. 인증을 끄는 우회 설정은 제공하지 않는다.
+
+직접 Compose를 호출할 때 `:?`는 빈 문자열만 거부하며 공백 키·경계 공백을
+검증하지 않는다. 표준 launcher 밖에서도 실제 기동 전에 저장소 루트에서 아래
+공용 검사를 성공시켜야 한다. 별도 env 파일을 쓴다면 뒤쪽 Compose 인자에도
+같은 `--env-file`을 지정한다. 원문 `config` 출력이나 오류를 직접 로그로 남기지
+않고, 검사 실패 시 후속 기동·종료 명령을 실행하지 않는다.
+
+```bash
+python3 docker/validate-api-key.py ner-server NER_SERVER_API_KEY \
+  docker compose -f docker/server/docker-compose.yml config --format json
+python3 docker/validate-api-key.py vllm VLLM_API_KEY \
+  docker compose -f docker/vllm/docker-compose.yml config --format json
+```
+
+기존 배포를 갱신할 때는 재기동 전에 두 서비스의 키와 게시 IP, 번역 키를 먼저
+설정해야 한다. 키가 없으면 Compose 명령(종료 명령 포함)의 설정 해석이 실패한다.
+이 변경은 실행 중인 서비스나 방화벽을 자동으로 수정하지 않는다.
+
 ## API
 
 | 엔드포인트 | 설명 |
 |---|---|
 | `POST /v1/ner` | 단일 `{text, lang?}` 또는 배치 `{texts:[...], lang?}`. `lang` 생략 시 텍스트별 자동감지. 신뢰도 임계값은 모델 로드 시 자동 적용 |
 | `POST /v1/translate` | **웹 데모 전용**(OpenAPI 미노출) — `{text, lang, spans}`(spans=`/v1/ner` 결과)를 한국어로 번역. **lang 은 ja·vi·en 만 받는다**(§번역 대상 언어). PII 는 마스킹-복원으로 원문 그대로 보존, 고유명사는 한글 음차(프롬프트 지시). 기본 비활성→503(`NER_SERVER_TRANSLATE_*` 로 활성). `/v1/ner` 과 같은 `max_chars` 상한을 재사용하므로 초과→413, 미지원 lang·비정상 span→400, **번역 전용 동시성 상한 초과→429**. `/v1/ner` 계약과 독립 |
-| `GET /v1/translate/status` | **웹 데모 전용**(OpenAPI 미노출) — `{enabled, available}`. `available` 은 토글 ON + 번역 엔드포인트 liveness(모델 목록 조회 1회) 다. UI 가 페이지 로드 시 1회 조회해 번역 버튼을 켜고, 미가용이면 계속 끈다(폴링 없음) |
+| `GET /v1/translate/status` | **웹 데모 전용**(OpenAPI 미노출) — `{enabled, available}`. `/v1/translate`와 같은 키 인증을 먼저 적용한다. `available` 은 토글 ON + 번역 엔드포인트 liveness(모델 목록 조회 1회) 다. UI 가 페이지 로드 시 1회 조회해 번역 버튼을 켜고, 미가용이면 계속 끈다(폴링 없음) |
 | `GET /` | 내부 개발·데모용 웹 UI(자족적 HTML, 동일 출처로 `/v1/ner`·`/v1/translate` 호출·CORS 불필요). 인증·Swagger 미노출 |
 | `GET /health` | 언어별 모델 로드 상태 + thresholds 존재 여부(인증 없음) |
 
@@ -190,6 +261,12 @@ ko·en 요청의 40~50% 가 500** 이었다.
 
 ## 로깅·관측성
 
+로그의 path는 제어문자를 이스케이프하고 2048자로 제한한다. request ID는
+정상 ASCII 값의 기존 64자 에코를 유지하며, 제어문자·비ASCII 바이트를
+이스케이프한 ID는 응답과 로그에 동일하게 사용한다. 변환 후에도 64자 이내이며 앞뒤 공백을 제거한다. ID는 절단·정규화로 충돌할
+수 있는 추적 힌트이고 유일 식별자가 아니다. path는 모든 비ASCII 문자도
+이스케이프하여 보이지 않는 Unicode를 그대로 남기지 않는다.
+
 요청 로깅은 **평상시 조용, 필요할 때 상세**를 원칙으로 한다(로그량 억제,
 `request_log.py`).
 
@@ -210,6 +287,24 @@ ko·en 요청의 40~50% 가 500** 이었다.
 레벨은 `NER_SERVER_LOG_LEVEL`(기본 INFO)로 조정한다 — 요청별 상세가 필요하면
 `DEBUG`. uvicorn 기본 액세스 로그는 꺼서(`access_log=False`) 요청 라인을
 `RequestLogMiddleware` 가 단독 소유한다(요청당 이중 로그 방지).
+번역 객체의 생성·모델 조회·completion 호출 구간에는 ContextVar 기반 필터가
+`openai`·`httpx`·`httpcore`의 SDK 진단 레코드를 차단한다. 이미 생성된 발신
+로거와 현재 출력 핸들러에 필터를 적용하므로 명시적인 하위 DEBUG 설정도
+처리한다. 필터는 번역 구간 밖의 로그를 막지 않고 기존 ERROR 같은 더 엄격한
+레벨을 낮추지 않는다. SDK 최초 import가 명시적 레벨을 낮추면 그 레벨만 복구한다.
+번역 초기화는 모델·URL을 기록하지 않고 백엔드 실패는 오류 종류와 숫자 HTTP
+상태만 남긴다. 잘못된 2xx completion도 같은 일반 503 경계에서 처리한다. content가 없거나
+null이면 문자열 번역 결과가 아니므로 503이며, 유효한 빈 문자열 자체를 새로
+거부하는 품질 정책은 추가하지 않는다. 모델 목록은 data가 배열인지 확인하고
+형식이 틀리면 available=false이다. 빈 배열은 유효하며 실제 모델 준비 여부는
+별도 운영 검증으로 남는다.
+
+이 보장은 사용 중인 동기 SDK의 발신 로거와 호출 시점 출력 경계에 대한 것이다.
+호출 도중 관리자가 새 로깅 경로나 필터 제거를 구성하는 경우, SDK와 무관한
+proxy·외부 수집 로그까지 제어하지 않는다. `server.*`의 안전한 요약 로그는
+유지한다. URL userinfo와 `OPENAI_CUSTOM_HEADERS`의 Authorization 설정은
+번역 키를 대체할 수 있어 값 없는 설정 오류로 거부한다. 잘못된 URL 형식도
+원문이 traceback에 실리지 않는 설정 오류로 변환한다. 사용자 환경은 수정하지 않는다.
 
 **출력** — 로그는 stderr 로 스트리밍하고(컨테이너는 `docker/server/logs.sh`
 = `docker logs`, 로컬은 실행 터미널), 동시에 `NER_SERVER_LOG_FILE`(기본
@@ -259,7 +354,7 @@ _configure_logging`). 빈 값이면 stderr 만. 파일 열기 실패는 stderr �
 | `TRANSLATE_ENABLED` | 번역 토글(기본 false). 끄면 `/v1/translate` 는 503 |
 | `TRANSLATE_MODEL` | 활성 시 필수 — 그 엔드포인트가 서빙 중인 모델 이름 |
 | `TRANSLATE_BASE_URL` | 활성 시 필수 — OpenAI 호환 `/v1` 주소 |
-| `TRANSLATE_API_KEY` | 선택 — vLLM 은 불필요 |
+| `TRANSLATE_API_KEY` | 백엔드가 인증을 요구하면 필수 — 저장소 vLLM 배포의 `VLLM_API_KEY`와 동일 |
 | `TRANSLATE_TIMEOUT_S` | 선택(실효 기본 30) — 원격 호출을 끊는 상한 |
 | `TRANSLATE_MAX_CONCURRENCY` | 번역 동시 in-flight 상한(기본 2, 초과 429) |
 
@@ -287,3 +382,18 @@ sentinel 은 `【PII{nonce}_{i}】` 하나로 고정이다. lenticular bracket �
 사라져 재현할 코드가 없고, 남은 결론이 지금 고를 것을 바꾸지 않는다. 당시 경위는
 `docs/issues/issue-197-translate-backend-option.md` 와
 `issue-254-drop-inprocess-translate-backend.md` 에 남아 있다.
+
+### 배포 설정 검사의 실행 조건
+
+Docker가 없는 개발 환경에서는 실제 Compose 해석 검사만 선행 조건 미충족으로
+skip한다. CLI 대역의 키 검증·down 이전 중단 검사와 Python 인증 검사는 그대로
+실행한다. skip을 통과로 간주하지 않는다. 배포 필수 CI 또는 검증 환경은 Docker
+Compose CLI를 설치하고 아래 명령으로 기능 확인과 해석 검사를 모두 실행해야 한다.
+Docker daemon이나 서비스 기동은 필요하지 않다.
+
+```bash
+docker compose version && uv run pytest tests/docker/test_deployment_defaults.py tests/server/test_lifecycle_scripts.py -q -rs
+```
+
+현재 저장소에 이 명령의 CI 결과가 자동으로 존재한다고 가정하지 않는다. 배포 담당자는
+실제 Compose 검사에 skip이 없는 결과를 배포 근거에 포함해야 한다.

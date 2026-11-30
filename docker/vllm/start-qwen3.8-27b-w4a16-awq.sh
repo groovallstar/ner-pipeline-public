@@ -12,7 +12,7 @@
 # 건너뛰어 2.7배 빨라진다. mamba 경로는 실험 단계로 표시돼 있으나, KO 300샘플에서
 # 출력이 바뀌지 않는 것을 확인했다.
 
-set -e
+set -e -o pipefail
 cd "$(dirname "$0")"
 
 export VLLM_MODEL=philbert440/Qwen3.8-27B-W4A16-AWQ
@@ -29,10 +29,14 @@ export VLLM_CONTAINER=vllm-qwen3.8-27b-w4a16-awq
 VLLM_PROJECT=vllm-qwen38-27b-w4a16-awq
 export CUDA_VISIBLE_DEVICES=2
 
-echo "기존 컨테이너 정리..."
+# 키 누락 등 설정 오류는 기존 서비스를 내리기 전에 차단한다.
+python3 ../validate-api-key.py vllm VLLM_API_KEY \
+  docker compose -p "$VLLM_PROJECT" -f docker-compose.yml config --format json
+
+echo "Removing the previous container..."
 docker compose -p "$VLLM_PROJECT" -f docker-compose.yml down 2>/dev/null || true
 
 echo "모델: $VLLM_MODEL (GPU 2, 포트 $VLLM_PORT, gpu_mem_util=$VLLM_GPU_MEM_UTIL)"
 docker compose -p "$VLLM_PROJECT" -f docker-compose.yml up -d
 echo "로그 확인: docker logs -f $VLLM_CONTAINER"
-echo "준비 확인: curl -s localhost:$VLLM_PORT/v1/models"
+echo "Readiness: GET /v1/models at the Compose published address (port $VLLM_PORT) with Authorization: Bearer \$VLLM_API_KEY"
