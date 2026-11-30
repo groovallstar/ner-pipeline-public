@@ -212,6 +212,7 @@ def create_app(registry, config: Optional[ServerConfig] = None,
     None 이면 `/v1/translate` 는 503(번역 비활성)을 낸다.
     """
     config = config or ServerConfig()
+    config.validate_access()
     # defaultModelsExpandDepth=-1 → Swagger UI 하단 Schemas(모델 목록) 섹션을
     # 숨긴다(연동 노이즈 제거). 스키마는 openapi.json·엔드포인트엔 그대로 남는다.
     app = FastAPI(
@@ -440,7 +441,8 @@ def create_app(registry, config: Optional[ServerConfig] = None,
                 status_code=503, detail='translation backend unavailable')
         return {'lang': req.lang, 'translation': result.translation}
 
-    @app.get('/v1/translate/status', include_in_schema=False)
+    @app.get('/v1/translate/status', dependencies=[Depends(require_key)],
+             include_in_schema=False)
     async def translate_status():
         """번역 가용성 — 웹 UI 가 페이지 로드 시 1회 조회해 버튼을 켠다.
 

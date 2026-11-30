@@ -50,7 +50,7 @@ canonical span(`{label, start_char, end_char, text}`)으로 `.jsonl`
 ## 2. 기동·설정
 
 ```bash
-python -m server                                   # 0.0.0.0:8008, /data/ner 로드
+python -m server                                   # 127.0.0.1:8008, /data/ner 로드
 python -m server --host 127.0.0.1 --port 9000 --model-root /abs/root
 bash src/server/scripts/run_local.sh --port 9000   # 로컬 GPU 0 고정 기동
 ```
@@ -73,10 +73,10 @@ bash src/server/scripts/run_local.sh --port 9000   # 로컬 GPU 0 고정 기동
 | `NER_SERVER_MAX_CONCURRENCY` | `8` | 동시 추론 상한(전역 세마포어) |
 | `NER_SERVER_MAX_QUEUE` | `32` | 대기 큐 깊이 상한(초과 → 429) |
 | `NER_SERVER_ACQUIRE_TIMEOUT_S` | `10.0` | 세마포어 대기 타임아웃 초(초과 → 429) |
-| `NER_SERVER_API_KEY` | (없음) | 설정 시 `X-API-Key` 헤더 검증. 미설정이면 인증 off |
+| `NER_SERVER_API_KEY` | (없음) | 설정 시 `X-API-Key` 헤더 검증. 숫자 loopback 이외의 바인딩과 Docker 배포에서는 필수 |
 | `NER_SERVER_LOG_LEVEL` | `INFO` | 루트 로그 레벨. `DEBUG`면 성공 요청까지 요청별 상세로 남는다(§9) |
 | `NER_SERVER_LOG_FILE` | `/tmp/ner-server.log` | 회전 파일 로그 경로(주 1회 회전·직전 1주치 보관). 빈 값이면 stderr만(§9) |
-| `NER_SERVER_HOST` | `0.0.0.0` | 바인드 호스트 |
+| `NER_SERVER_HOST` | `127.0.0.1` | 바인드 호스트 |
 | `NER_SERVER_PORT` | `8008` | 바인드 포트 |
 
 `NER_SERVER_TRANSLATE_*`(웹 데모 번역)는 이 표에 없다 — 그 엔드포인트가 이
@@ -331,8 +331,13 @@ Retry-After: 1
 
 ## 7. 인증
 
-`NER_SERVER_API_KEY`가 설정된 경우에만 `POST /v1/ner`가 `X-API-Key` 헤더를
-검증한다(미설정이면 인증 off — 내부망 신뢰 전제 배포용). 헤더가 없거나
+`NER_SERVER_API_KEY`가 설정되면 `POST /v1/ner`, `POST /v1/translate`,
+`GET /v1/translate/status`가 `X-API-Key` 헤더를 검증한다. 상태 조회도 인증을
+통과한 뒤에만 번역 백엔드에 접근한다. 키 없는 실행은 호스트의 숫자 loopback 주소
+(`127.0.0.1`, `::1`)에서만 허용한다. 다른 바인딩 주소에는 비어 있지 않은 키가
+필요하며, 키가 없으면 모델 로드 전에 기동을 거부한다. 설정한 키의 앞뒤
+ASCII·Unicode 공백도 자동으로 제거하지 않고 값 없는 설정 오류로 거부한다. Docker 배포는 항상 키가
+필요하다. 헤더가 없거나
 불일치면 **401**. `GET /health`·`GET /docs`·`GET /openapi.json`은 항상 인증
 없이 접근 가능하다.
 
@@ -392,11 +397,21 @@ curl -H 'X-API-Key: <secret>' -H 'Content-Type: application/json' \
 
 정상 응답과 처리된 에러 응답(전송 계층의 413 포함)에 실린다. 미처리 예외의
 500 응답에는 현재 이 헤더가 없으며, 요청 ID는 서버의 예외 로그에만 남는다.
-요청에 비어 있지 않은 `X-Request-ID`를 보내면 서버가 앞 64자까지 에코하므로
-호출자 쪽 추적 ID와 서버 로그를 이어 붙일 수 있다. 헤더가 없거나 값이 비어
-있으면 서버가 8자리 16진수 값을 생성한다. 응답에 요청 ID 헤더가 있으면 장애
+요청에 비어 있지 않은 일반 ASCII `X-Request-ID`를 보내면 서버가 앞 64자까지
+에코하므로 호출자 쪽 추적 ID와 서버 로그를 이어 붙일 수 있다. 제어문자와
+비ASCII 바이트는 이스케이프하고, 변환 후에도 최대 64자로 제한한다. 절단 후
+앞뒤 공백은 제거하며 값이 비면 새 ID를 생성한다. 변환된
+ID는 응답과 로그에 동일하게 쓰며 잘린 변환 값에는 `...`를 붙인다. 헤더가
+없거나 값이 비어 있으면 서버가 8자리 16진수 값을 생성한다. 응답에 요청 ID 헤더가 있으면 장애
 신고 시 그 값을 함께 전달한다. 미처리 500 응답에는 이 헤더가 없으므로,
-호출자가 요청에 ID를 지정했다면 그 값의 앞 64자를 전달해 서버 로그와 대조한다.
+호출자가 요청에 정상 ASCII ID를 지정했다면 그 값의 앞 64자를 전달해 서버 로그와
+대조한다. path 로그도 제어문자를 이스케이프하고 최대 2048자로 제한한다.
+path의 비ASCII 문자도 이스케이프하므로 눈에 보이지 않는 Unicode가 원문으로
+남지 않는다. 이 로그 제한은 URL 라우팅이나 응답 상태를 변경하지 않는다.
+request ID는 호출자가 주는 추적 힌트이며 유일 식별자가 아니다. 64자 절단과
+정규화 때문에 서로 다른 입력이 같은 ID가 될 수 있고, 실제 제어문자와 그
+이스케이프 표기를 문자 그대로 보낸 ID도 충돌할 수 있다. 시각·경로 등과 함께
+대조해야 하며 인증·중복 제거의 유일한 키로 사용하지 않는다.
 
 ### 출력·보관
 

@@ -57,6 +57,7 @@ def _config(name='ner-ko', container='ner-server-ko', port='9099'):
         'name': name,
         'services': {
             'ner-server': {
+                'environment': {'NER_SERVER_API_KEY': 'fixture-only'},
                 'container_name': container,
                 'ports': [{
                     'mode': 'ingress',
@@ -123,11 +124,12 @@ def test_start_health_hint_uses_the_port_compose_reported(run_script):
     assert 'container=ner-server-ko' in proc.stdout
 
 
-def test_start_says_nothing_rather_than_guessing_a_port(run_script):
+def test_start_rejects_unresolved_config_before_down(run_script):
     """해석에 실패했을 때 기본값을 채우면 그것이 다시 거짓 안내가 된다."""
-    proc, _ = run_script('start.sh', '--no-build', config=None)
+    proc, calls = run_script('start.sh', '--no-build', config=None)
 
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode != 0
+    assert not any('down' in call or 'up' in call for call in calls)
     assert '/health' not in proc.stdout
     assert '8008' not in proc.stdout
     assert 'config' in proc.stderr
@@ -205,6 +207,7 @@ def _resolved(env_file=None, shell_env=None):
     env = dict(os.environ)
     for key in _ENV_KEYS:
         env.pop(key, None)
+    env['NER_SERVER_API_KEY'] = 'fixture-only'
     env.update(shell_env or {})
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     assert proc.returncode == 0, proc.stderr
@@ -255,3 +258,13 @@ def test_shell_environment_beats_the_env_file(tmp_path):
     assert _resolved(env_file, shell_env) == (
         'ner-shell', 'ner-server-shell', '7007',
     )
+
+
+@pytest.mark.parametrize('host,expected', [
+    ('192.0.2.1', '192.0.2.1'), ('::1', '[::1]'),
+])
+def test_start_health_hint_uses_compose_bind_address(run_script, host, expected):
+    config = _config(port='9099')
+    config['services']['ner-server']['ports'][0]['host_ip'] = host
+    proc, _ = run_script('start.sh', '--no-build', config=config)
+    assert f'{expected}:9099/health' in proc.stdout

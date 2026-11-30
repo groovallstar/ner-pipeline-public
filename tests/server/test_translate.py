@@ -10,7 +10,11 @@ stub translator 로 검증한다.
 """
 
 import asyncio
+import os
 import re
+import subprocess
+import sys
+import textwrap
 import threading
 from pathlib import Path
 
@@ -227,8 +231,8 @@ class _RaisingTranslator:
         raise TranslationUnavailable('backend down')
 
 
-def _client(translator=None):
-    return TestClient(create_app(_Reg(), ServerConfig(), translator))
+def _client(translator=None, config=None):
+    return TestClient(create_app(_Reg(), config or ServerConfig(), translator))
 
 
 def test_translate_disabled_returns_503():
@@ -582,3 +586,188 @@ def test_ner_spans_feed_translation_without_exposing_phone(lang, text, enabled):
             body = response.json()
             assert body['translation'] == '전화번호는 090-1234-5678입니다.'
             assert body['lang'] == lang
+
+
+def test_server_debug_logging_hides_translation_request_body(tmp_path):
+    """SDK 지연 초기화 뒤에도 요청 본문을 숨기고 서버 로그는 유지한다."""
+    secret_marker = 'synthetic-private-text-306'
+    app_marker = 'application-debug-still-visible'
+    warning_marker = 'translation dropped 1/1 PII sentinel(s)'
+    log_file = tmp_path / 'ner.log'
+    script = textwrap.dedent('''
+        import json
+        import logging
+        import os
+        import sys
+
+        import httpx
+
+        from server import __main__ as entry
+        from server.config import ServerConfig
+        from server.translate import LLMTranslator
+
+        assert 'openai' not in sys.modules
+        entry._configure_logging(ServerConfig(
+            log_level='DEBUG', log_file=os.environ['TEST_LOG_FILE']))
+
+        def complete(request):
+            payload = json.loads(request.content)
+            assert os.environ['SECRET_MARKER'] in payload['messages'][0]['content']
+            return httpx.Response(200, json={
+                'id': 'test-completion', 'object': 'chat.completion',
+                'created': 0, 'model': 'test-model', 'choices': [{
+                    'index': 0, 'finish_reason': 'stop',
+                    'message': {'role': 'assistant', 'content': 'translated'},
+                }],
+            })
+
+        from openai import OpenAI
+        with httpx.Client(transport=httpx.MockTransport(complete)) as transport:
+            translator = LLMTranslator(base_url='http://test.invalid/v1',
+                                       model='test-model')
+            translator._client.close()
+            translator._client = OpenAI(
+                base_url='http://test.invalid/v1', api_key='test',
+                http_client=transport)
+            text = os.environ['SECRET_MARKER'] + ' 010-1234-5678'
+            result = translator.translate(text, 'en', spans=[{
+                'label': 'PHONE', 'start_char': len(os.environ['SECRET_MARKER']) + 1,
+                'end_char': len(text), 'text': '010-1234-5678',
+            }])
+            translator._client.close()
+        assert result.translation == 'translated'
+        logging.getLogger('server.security_probe').debug(
+            os.environ['APP_MARKER'])
+        logging.shutdown()
+    ''')
+    env = os.environ.copy()
+    env.update({
+        'OPENAI_LOG': 'debug',
+        'TEST_LOG_FILE': str(log_file),
+        'SECRET_MARKER': secret_marker,
+        'APP_MARKER': app_marker,
+    })
+    proc = subprocess.run(
+        [sys.executable, '-c', script], cwd=Path(__file__).parents[2],
+        env=env, capture_output=True, text=True, check=False)
+
+    assert proc.returncode == 0, proc.stderr
+    for output in (proc.stderr, log_file.read_text(encoding='utf-8')):
+        assert secret_marker not in output
+        assert app_marker in output
+        assert warning_marker in output
+
+
+@pytest.mark.parametrize('key,status,calls', [
+    (None, 401, 0), ('', 401, 0), ('wrong', 401, 0),
+    ('fixture-key', 200, 1),
+])
+def test_status_auth_before_backend(key, status, calls):
+    """인증 거부 요청은 번역 백엔드에 도달하지 않는다."""
+    class CountingTranslator(_EchoTranslator):
+        available_calls = 0
+
+        def available(self):
+            self.available_calls += 1
+            return True
+
+    translator = CountingTranslator()
+    client = _client(config=ServerConfig(
+        host='0.0.0.0', api_key='fixture-key'), translator=translator)
+    headers = {} if key is None else {'X-API-Key': key}
+    response = client.get('/v1/translate/status', headers=headers)
+    assert response.status_code == status
+    assert translator.available_calls == calls
+    if status == 200:
+        assert response.json() == {'enabled': True, 'available': True}
+
+
+@pytest.mark.parametrize('route', ['status', 'translate'])
+def test_backend_error_and_url_secrets_absent_from_logs(
+        monkeypatch, caplog, route):
+    """SDK 요청과 upstream 오류에도 합성 비밀이 로그·응답에 남지 않는다."""
+    import logging
+
+    import openai
+
+    markers = ['fixture-user-secret', 'fixture-password-secret',
+               'fixture-query-secret', 'fixture-error-secret']
+    sdk_client = openai.OpenAI
+
+    def backend(request):
+        return httpx.Response(401, json={'error': {
+            'message': '|'.join(markers), 'type': 'authentication_error'}})
+
+    with httpx.Client(transport=httpx.MockTransport(backend)) as transport:
+        def client(**kwargs):
+            return sdk_client(**kwargs, http_client=transport, max_retries=0)
+
+        monkeypatch.setattr(openai, 'OpenAI', client)
+        with caplog.at_level(logging.DEBUG):
+            translator = build_translator(ServerConfig(
+                translate_enabled=True, translate_model='fixture-model',
+                translate_base_url=(
+                    'http://fixture.invalid/v1?key=fixture-query-secret'),
+                translate_api_key='fixture-api-key',
+            ))
+            api = _client(config=ServerConfig(api_key='fixture-api-key'),
+                          translator=translator)
+            headers = {'X-API-Key': 'fixture-api-key'}
+            if route == 'status':
+                response = api.get('/v1/translate/status', headers=headers)
+                assert response.status_code == 200
+                assert response.json()['available'] is False
+            else:
+                response = api.post('/v1/translate', headers=headers, json={
+                    'text': 'hello', 'lang': 'en', 'spans': []})
+                assert response.status_code == 503
+        output = caplog.text + response.text
+        assert all(marker not in output for marker in markers)
+        assert 'fixture-api-key' not in output
+        assert 'AuthenticationError' in caplog.text
+        assert '401' in caplog.text
+
+
+@pytest.mark.parametrize('route,body', [
+    ('/v1/ner', {'text': 'hello', 'lang': 'en'}),
+    ('/v1/translate', {'text': 'hello', 'lang': 'en', 'spans': []}),
+])
+def test_post_auth_policy_preserved(route, body):
+    client = _client(config=ServerConfig(host='0.0.0.0',
+                                       api_key='fixture-key'),
+                     translator=_EchoTranslator())
+    for key, expected in [(None, 401), ('', 401), ('wrong', 401),
+                          ('fixture-key', 200)]:
+        headers = {} if key is None else {'X-API-Key': key}
+        assert client.post(route, json=body,
+                           headers=headers).status_code == expected
+
+
+def test_backend_timeout_does_not_expose_original_exception(
+        monkeypatch, caplog):
+    """HTTP 상태 없는 오류도 민감한 원인 문자열을 외부로 전달하지 않는다."""
+    import logging
+
+    import openai
+
+    sdk_client = openai.OpenAI
+
+    def backend(request):
+        raise httpx.ReadTimeout('fixture-timeout-secret', request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(backend)) as transport:
+        def client(**kwargs):
+            return sdk_client(**kwargs, http_client=transport, max_retries=0)
+
+        monkeypatch.setattr(openai, 'OpenAI', client)
+        with caplog.at_level(logging.DEBUG):
+            translator = build_translator(ServerConfig(
+                translate_enabled=True, translate_model='fixture-model',
+                translate_base_url='http://fixture.invalid/v1',
+                translate_api_key='fixture-api-key'))
+            assert translator.available() is False
+            with pytest.raises(TranslationUnavailable) as error:
+                translator.translate('hello', 'en', [])
+        assert 'fixture-timeout-secret' not in caplog.text + str(error.value)
+        assert 'APITimeoutError' in caplog.text
+        assert error.value.__suppress_context__

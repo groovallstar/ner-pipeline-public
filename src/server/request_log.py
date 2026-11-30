@@ -31,17 +31,30 @@ _REASONS = {
 }
 
 
+def _safe_log_field(value: str, limit: int) -> str:
+    """제어문자를 이스케이프하고 출력 길이를 제한하여 한 줄을 보존한다."""
+    escaped = ''.join(
+        char if ' ' <= char <= '~' else
+        char.encode('unicode_escape').decode('ascii')
+        for char in value[:limit])
+    if len(value) > limit or len(escaped) > limit:
+        return escaped[:limit - 3] + '...'
+    return escaped
+
+
 def _request_id(scope) -> str:
-    """수신 `X-Request-ID` 를 재사용하고(추적 연속성), 없으면 8-hex 생성."""
+    """수신 ID를 안전한 ASCII로 재사용하고, 없으면 8-hex를 생성한다."""
     for name, value in scope.get('headers', []):
         if name == b'x-request-id' and value:
-            return value.decode('latin-1')[:64]
+            safe = _safe_log_field(
+                value[:64].decode('ascii', errors='backslashreplace'), 64)
+            return safe.strip(' ') or secrets.token_hex(4)
     return secrets.token_hex(4)
 
 
 def _emit(scope, status: int, latency_ms: float, rid: str, meta) -> None:
     """상태코드 계층에 따라 레벨·문구를 갈라 한 줄 남긴다."""
-    path = scope.get('path', '')
+    path = _safe_log_field(scope.get('path', ''), 2048)
     if status in _REASONS:
         # 알려진 거절(400/401/413/422/429/503) — 503(모델 미로드)도 5xx 지만
         # 서버 결함이 아니라 거절이라 사유 매핑을 먼저 본다.
