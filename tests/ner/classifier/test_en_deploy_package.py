@@ -34,8 +34,9 @@ def test_split_sizes_are_the_locked_ones(pkg):
     베껴 오면 이 검사가 검사 대상의 전사가 되어, 잘못된 코퍼스로 학습한
     패키지도 자기 자신과는 언제나 일치한다.
 
-    - `data_fingerprint`: `dataset_fingerprint(load_jsonl(
-      'data/ontonotes_en/origin.jsonl'))` 를 직접 돌린 값
+    - `data_fingerprint`: 배포 당시 `dataset_fingerprint(load_jsonl(
+      'data/ontonotes_en/origin.jsonl'), group_key=None)` 를 직접 돌린 legacy 값.
+      새 grouped run은 행별 그룹 값까지 결속하므로 이 값과 의도적으로 다르다.
     - 분할 셋: 코퍼스 76,378 행을 CLI 가 선언한 비율(valid 0.1 / test 0.1)로
       나눈 값이다. 10% 두 몫은 내림해 각 7,637 이고 나머지가 train 61,104 다
 

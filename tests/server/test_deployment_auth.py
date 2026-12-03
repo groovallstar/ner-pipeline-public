@@ -45,7 +45,7 @@ def test_cli_validates_host_override_before_loading_models(monkeypatch):
 
 
 def test_translation_key_reaches_models_and_completions(monkeypatch):
-    import httpx
+    import httpx2
     import openai
 
     from server.translate import build_translator
@@ -56,8 +56,8 @@ def test_translation_key_reaches_models_and_completions(monkeypatch):
         assert request.headers['Authorization'] == 'Bearer fixture-only'
         paths.append(request.url.path)
         if request.url.path == '/v1/models':
-            return httpx.Response(200, json={'object': 'list', 'data': []})
-        return httpx.Response(200, json={
+            return httpx2.Response(200, json={'object': 'list', 'data': []})
+        return httpx2.Response(200, json={
             'id': 'fixture', 'object': 'chat.completion', 'created': 0,
             'model': 'fixture-model', 'choices': [{
                 'index': 0, 'finish_reason': 'stop',
@@ -66,7 +66,7 @@ def test_translation_key_reaches_models_and_completions(monkeypatch):
         })
 
     client_class = openai.OpenAI
-    with httpx.Client(transport=httpx.MockTransport(backend)) as transport:
+    with httpx2.Client(transport=httpx2.MockTransport(backend)) as transport:
         def client(**kwargs):
             return client_class(**kwargs, http_client=transport)
 

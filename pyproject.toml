@@ -21,7 +21,8 @@ dependencies = [
     "sentencepiece",
     "protobuf",
     # OpenAI SDK (vLLM/OpenAI 호환 클라이언트 — labelers·server 직접 사용)
-    "openai",
+    "openai>=3",
+    "httpx2",
     "requests",
     "tqdm",
     # Web API server (ja/ko/vi/en NER REST API)

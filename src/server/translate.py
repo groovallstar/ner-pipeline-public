@@ -28,13 +28,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-import httpx
+import httpx2
 
 logger = logging.getLogger(__name__)
 
 
 _BACKEND_LOG_SCOPE = ContextVar('translation_backend_logs', default=False)
-_BACKEND_LOG_NAMES = ('openai', 'httpx', 'httpcore')
+_BACKEND_LOG_NAMES = ('openai', 'httpx', 'httpcore', 'httpx2', 'httpcore2')
 
 
 def _is_backend_logger(name: str) -> bool:
@@ -75,10 +75,10 @@ def _private_backend_logs():
 def _validate_backend_config(base_url: str) -> None:
     """인증 우선순위를 바꾸는 외부 입력과 잘못된 URL을 값 없이 거부한다."""
     try:
-        url = httpx.URL(base_url)
+        url = httpx2.URL(base_url)
         if url.scheme not in ('http', 'https') or not url.host or url.userinfo:
             raise ValueError
-    except (httpx.InvalidURL, ValueError):
+    except (httpx2.InvalidURL, ValueError):
         raise ValueError('Invalid translation backend URL configuration') \
             from None
     for line in os.environ.get('OPENAI_CUSTOM_HEADERS', '').splitlines():
@@ -232,7 +232,7 @@ class LLMTranslator:
                 self._client = OpenAI(base_url=base_url,
                                       api_key=api_key or 'none',
                                       timeout=timeout_s)
-        except (httpx.InvalidURL, ValueError):
+        except (httpx2.InvalidURL, ValueError):
             raise ValueError('Invalid translation backend configuration') \
                 from None
         self._model = model

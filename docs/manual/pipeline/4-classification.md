@@ -299,11 +299,19 @@ flowchart TD
   읽는다. 세 축: **같은 자**(비교 가능성)·**누출**·**노이즈 밴드**.
 - **같은 자(비교 가능성)**: `RULER = (lang, data_fingerprint, kfold,
   group_key, seed, stratify)`. `data_fingerprint`는 데이터 내용의 순서 민감
-  해시라 **경로가 아니라 test gold 정체성**을 비교한다 — 경로가 같아도 gold 를
-  고치면 지문이 달라 비교 거부(INVALID), 경로만 rename 하면 통과. 지문 없는 옛
-  산출물은 fail-loud INVALID. gold 를 바꾼 뒤 옛 값과 비교하려면 **옛 모델을
-  새 gold 로 재채점**해 같은 지문의 baseline 을 만든다. seed·stratify 는 fold
-  멤버십을 정하므로 자에 포함(paired 비교의 전제).
+  해시라 **경로가 아니라 test gold와 선택한 그룹 값의 정체성**을 비교한다.
+  경로가 같아도 gold나 그룹 값이 바뀌면 지문이 달라 비교 거부(INVALID)하고,
+  경로만 rename 하면 통과한다. 그룹 키가 없는 명시적 행 단위 분할은 기존
+  text·gold 지문을 유지한다. 새 grouped 지문은 그룹 값을 결속하지 않은 legacy
+  지문과 호환되지 않으며, 배포 재검증과 새·옛 run 비교에서 fallback 없이
+  거부한다. 지문 자체에는 세대 표기가 없어 legacy run끼리의 비교만으로는 그룹
+  결속 여부를 판별할 수 없다. gold나 그룹 값을 바꾼 뒤 옛 값과 비교하려면
+  **옛 모델을 새 데이터로 재채점**해 같은 새 지문의 baseline을 만든다.
+  seed·stratify는 fold 멤버십을 정하므로 자에 포함한다(paired 비교의 전제).
+- **K-fold 완전성**: 선언한 `kfold`와 실제 `fold0..fold{k-1}` index 집합,
+  각 디렉터리의 `metrics.json.fold_index`, 모든 fold의 RULER,
+  `pooled_metrics.json.n_folds`가 모두 일치해야 한다. 일부 fold만 있거나 index가
+  어긋난 run은 위치 순서로 짝짓지 않고 INVALID로 거부한다.
 - **누출**: pooled 의 그룹 단위 cross-fold 카운터가 신뢰 근거(`leak_check_basis`
   ∈ group·orig)로 센 0 일 때만 통과. 미측정·약한 근거는 INVALID, 관측된 누출은
   근거가 약해도 FAIL(§3B).
@@ -444,7 +452,7 @@ python src/ner/scripts/build_ner_prod.py --run-dir results/classifier/vi/<run> -
 
 | 아티팩트 | 위치 | 역할 |
 |---|---|---|
-| 배포 추론 | `src/ner/scripts/eval_ja_ner_test.py`(`.sh`=uv 래퍼) | 학습 없이 고정 test + 저장 `thresholds.json`으로 추론·태깅·P/R/F1. 절대경로만. 기본 레이아웃 `/data/ner/ja/{model,data/test.jsonl,thresholds.json}` |
+| 배포 추론 | `src/ner/scripts/eval_ja_ner_test.py`(`.sh`=uv 래퍼) | 학습 없이 고정 test + 저장 `thresholds.json`으로 추론·태깅·P/R/F1. 절대경로만. 기본 레이아웃 `/data/gov-rnd/ner/ja/{model,data/test.jsonl,thresholds.json}` |
 | 출하 번들 | `data/stockmark/ja_ner_prod_seed1/` | `model/` + `data/{train,valid,test}.jsonl` + `metrics.json` + `thresholds.json` + `MODEL_CARD.md` |
 | 출하 스펙 | `docs/reports/japanese-bert-classifier-spec.md` | 모델·데이터·엔티티·평가지표 단일 출처(10-fold pooled 0.9361 / raw 0.9273) |
 
@@ -567,7 +575,14 @@ valid EMAIL F1 이 0.9566 으로 떨어져 44 를 출하했다. test 로 고르�
 | 의존성 | `fugashi`+`unidic-lite` | (XLM-R 없음) / PhoBERT 시 `pyvi` |
 | 기본 데이터 | `data/stockmark/origin.jsonl` | `data/wikiann_vi/origin.jsonl` |
 | 누출-free | (원문 중복 적음) | `--group-key orig` 필수(WikiANN 원문 중복) |
-| 출하 | 번들 + `eval_ja_ner_test.py` | `eval_vi_ner_test`(`/data/ner/vi`) |
+| 출하 | 번들 + `eval_ja_ner_test.py` | `eval_vi_ner_test`(`/data/gov-rnd/ner/vi`) |
+
+JA·VI 평가 스크립트와 셸 래퍼는 기본적으로
+`/data/gov-rnd/ner/{ja,vi}/{model,data/test.jsonl,thresholds.json}`을 읽는다.
+다른 위치의 번들은 `--model-dir`, `--test`, `--thresholds`로 지정한다.
+포장 스크립트의 기본 출력은 여전히 `/data/ner/{lang}`이므로 새 평가 경로에
+포장하려면 `--out-dir /data/gov-rnd/ner/<lang>`을 지정하고, JA의
+`thresholds.json`도 해당 언어 디렉터리로 복사한다.
 
 KO는 `monologg/koelectra-base-v3-discriminator`(ELECTRA 계열, `--precision fp16`
 기본), `data/klue/origin.jsonl`. 행마다 고유한 `id` 를 group-key 로 쓴다. 출하는

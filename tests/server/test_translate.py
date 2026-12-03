@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -557,14 +558,14 @@ def test_ner_spans_feed_translation_without_exposing_phone(lang, text, enabled):
         assert phone not in prompt
         token = re.search(r'【PII[0-9a-f]+_\d+】', prompt)
         assert token is not None
-        return httpx.Response(200, json={
+        return httpx2.Response(200, json={
             'id': 'test-completion', 'object': 'chat.completion', 'created': 0,
             'model': 'test-model', 'choices': [{'index': 0, 'finish_reason': 'stop',
                 'message': {'role': 'assistant',
                             'content': '전화번호는 ' + token.group(0) + '입니다.'}}],
         })
 
-    with httpx.Client(transport=httpx.MockTransport(complete)) as transport:
+    with httpx2.Client(transport=httpx2.MockTransport(complete)) as transport:
         translator = LLMTranslator(base_url='http://test.invalid/v1',
                                    model='test-model')
         translator._client.close()
@@ -600,7 +601,7 @@ def test_server_debug_logging_hides_translation_request_body(tmp_path):
         import os
         import sys
 
-        import httpx
+        import httpx2
 
         from server import __main__ as entry
         from server.config import ServerConfig
@@ -613,7 +614,7 @@ def test_server_debug_logging_hides_translation_request_body(tmp_path):
         def complete(request):
             payload = json.loads(request.content)
             assert os.environ['SECRET_MARKER'] in payload['messages'][0]['content']
-            return httpx.Response(200, json={
+            return httpx2.Response(200, json={
                 'id': 'test-completion', 'object': 'chat.completion',
                 'created': 0, 'model': 'test-model', 'choices': [{
                     'index': 0, 'finish_reason': 'stop',
@@ -622,7 +623,7 @@ def test_server_debug_logging_hides_translation_request_body(tmp_path):
             })
 
         from openai import OpenAI
-        with httpx.Client(transport=httpx.MockTransport(complete)) as transport:
+        with httpx2.Client(transport=httpx2.MockTransport(complete)) as transport:
             translator = LLMTranslator(base_url='http://test.invalid/v1',
                                        model='test-model')
             translator._client.close()
@@ -695,10 +696,10 @@ def test_backend_error_and_url_secrets_absent_from_logs(
     sdk_client = openai.OpenAI
 
     def backend(request):
-        return httpx.Response(401, json={'error': {
+        return httpx2.Response(401, json={'error': {
             'message': '|'.join(markers), 'type': 'authentication_error'}})
 
-    with httpx.Client(transport=httpx.MockTransport(backend)) as transport:
+    with httpx2.Client(transport=httpx2.MockTransport(backend)) as transport:
         def client(**kwargs):
             return sdk_client(**kwargs, http_client=transport, max_retries=0)
 
@@ -753,9 +754,9 @@ def test_backend_timeout_does_not_expose_original_exception(
     sdk_client = openai.OpenAI
 
     def backend(request):
-        raise httpx.ReadTimeout('fixture-timeout-secret', request=request)
+        raise httpx2.ReadTimeout('fixture-timeout-secret', request=request)
 
-    with httpx.Client(transport=httpx.MockTransport(backend)) as transport:
+    with httpx2.Client(transport=httpx2.MockTransport(backend)) as transport:
         def client(**kwargs):
             return sdk_client(**kwargs, http_client=transport, max_retries=0)
 

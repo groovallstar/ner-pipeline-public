@@ -10,7 +10,11 @@ from ner.validity._common import (
     _pooled_per_entity,
     load_pooled_metrics,
 )
-from ner.validity.comparability import check_comparable, run_config
+from ner.validity.comparability import (
+    _run_structure_issues,
+    check_comparable,
+    run_config,
+)
 from ner.validity.leakage import TRUSTED_LEAK_BASIS, leakage
 from ner.validity.variance import (
     MIN_CONSISTENCY_FRAC,
@@ -39,6 +43,35 @@ def compare(baseline_dir: Path, candidate_dir: Path, target_entity: str,
     Returns:
         최상위 "verdict" 가 PASS|FAIL|INVALID|INCONCLUSIVE 인 판정 dict.
     """
+    structure_issues = [
+        *(f"baseline: {issue}"
+          for issue in _run_structure_issues(baseline_dir)),
+        *(f"candidate: {issue}"
+          for issue in _run_structure_issues(candidate_dir)),
+    ]
+    if structure_issues:
+        return {
+            "verdict": "INVALID",
+            "comparable": False,
+            "comparability_issues": structure_issues,
+            "leakage_ok": False,
+            "leakage_verified": False,
+            "leakage": {
+                "baseline_dups": None,
+                "candidate_dups": None,
+                "baseline_basis": "unknown",
+                "candidate_basis": "unknown",
+            },
+            "matching": matching,
+            "band_k": band_k,
+            "target": None,
+            "regressions": [],
+            "all_deltas": {},
+            "notes": [
+                "comparison stopped before metric calculations because the "
+                "K-fold artifact structure is invalid."
+            ],
+        }
     comparable, issues = check_comparable(
         run_config(baseline_dir), run_config(candidate_dir))
     dups_a, basis_a = leakage(baseline_dir)

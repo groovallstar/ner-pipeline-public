@@ -30,9 +30,9 @@ from ner.classifier.data_utils import (
 from ner.classifier.train_eval import evaluate_model
 from ner.metrics.span_metrics import compute_offset_span_f1
 
-DEFAULT_MODEL_DIR = '/data/ner/ja/model'
-DEFAULT_TEST = '/data/ner/ja/data/test.jsonl'
-DEFAULT_THRESHOLDS = '/data/ner/ja/thresholds.json'
+DEFAULT_MODEL_DIR = '/data/gov-rnd/ner/ja/model'
+DEFAULT_TEST = '/data/gov-rnd/ner/ja/data/test.jsonl'
+DEFAULT_THRESHOLDS = '/data/gov-rnd/ner/ja/thresholds.json'
 
 
 def require_abs(path, label):

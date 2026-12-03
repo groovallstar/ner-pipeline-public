@@ -36,9 +36,9 @@ from ner.classifier.data_utils import (
 from ner.classifier.train_eval import evaluate_model
 from ner.metrics.span_metrics import compute_offset_span_f1
 
-DEFAULT_MODEL_DIR = '/data/ner/vi/model'
-DEFAULT_TEST = '/data/ner/vi/data/test.jsonl'
-DEFAULT_THRESHOLDS = '/data/ner/vi/thresholds.json'
+DEFAULT_MODEL_DIR = '/data/gov-rnd/ner/vi/model'
+DEFAULT_TEST = '/data/gov-rnd/ner/vi/data/test.jsonl'
+DEFAULT_THRESHOLDS = '/data/gov-rnd/ner/vi/thresholds.json'
 # 화면에 찍을 문장 수 기본값 — 지표는 전수로 재고 표시만 자른다.
 DEFAULT_SHOW = 100
 

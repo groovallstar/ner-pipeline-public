@@ -645,6 +645,25 @@ def test_dataset_fingerprint_entity_order_invariant():
     assert dataset_fingerprint(r1) == dataset_fingerprint(r2)
 
 
+def test_dataset_fingerprint_binds_selected_group_values():
+    """같은 gold라도 선택한 그룹 값이 달라지면 다른 지문이어야 한다."""
+    rows = [
+        {'text': 'a', 'entities': [], 'orig': 'group-a'},
+        {'text': 'b', 'entities': [], 'orig': 'group-a'},
+        {'text': 'c', 'entities': [], 'orig': 'group-b'},
+    ]
+    regrouped = [
+        {'text': 'a', 'entities': [], 'orig': 'group-a'},
+        {'text': 'b', 'entities': [], 'orig': 'group-b'},
+        {'text': 'c', 'entities': [], 'orig': 'group-b'},
+    ]
+
+    assert dataset_fingerprint(rows) == dataset_fingerprint(regrouped)
+    assert dataset_fingerprint(
+        rows, group_key='orig'
+    ) != dataset_fingerprint(regrouped, group_key='orig')
+
+
 def test_group_stats_counts_rows_and_groups():
     rows = _sibling_rows(10, 3)
     assert group_stats(rows, None) == (30, 30)

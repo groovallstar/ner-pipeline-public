@@ -4,7 +4,7 @@
 실험을 비교해도 되는지, 개선이 노이즈인지 실측인지 판정한다. 세 축 + 통합:
 
 - `comparability` — 같은 자(RULER: lang·data_fingerprint·kfold·group_key·
-  seed·stratify)로 쟀나. 지문이 경로를 대체해 gold 를 고치면 비교 거부.
+  seed·stratify)로 쟀나. 지문과 모든 fold의 index·RULER·pooled fold 수를 검증한다.
 - `leakage` — 신뢰 근거로 센 pooled 누출 카운터가 0 인가.
 - `variance` — pooled Δ vs σ_repro/σ_fold 밴드 + fold 방향 일관성(조이기 전용).
 - `gate.compare` — 셋을 묶어 PASS|FAIL|INVALID|INCONCLUSIVE.
