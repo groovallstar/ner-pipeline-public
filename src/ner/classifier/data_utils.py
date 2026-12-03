@@ -92,15 +92,17 @@ def group_stats(rows: List[dict],
     return len(rows), len({row[group_key] for row in rows})
 
 
-def dataset_fingerprint(rows: List[dict]) -> str:
+def dataset_fingerprint(rows: List[dict],
+                        group_key: Optional[str] = None) -> str:
     """데이터 내용의 순서 민감 지문(sha256 앞 16자리)을 계산한다.
 
-    각 행을 (text, 정렬된 (label,start_char,end_char) 튜플)로 정규화해 파일
-    순서대로 해시한다. 이 지문이 실험의 '자'(test gold) 를 대표한다 —
-    같은 지문이면 두 실험은 같은 문장·같은 정답을 재고 있다.
+    각 행을 (text, 정렬된 (label,start_char,end_char) 튜플)로 정규화하고,
+    group_key를 선택한 경우 그 행의 그룹 값도 파일 순서대로 해시한다. 이 지문이
+    실험의 '자'(test gold와 split 단위)를 대표한다.
 
     순서에 민감한 이유: 분할이 seed shuffle 이라 행 순서가 fold 멤버십을 바꾼다.
     행을 재정렬만 해도 test gold 의 fold 분해가 달라지므로 다른 자로 본다.
+    group_key=None은 행 단위 분할이므로 기존 text·gold 지문을 유지한다.
     """
     h = hashlib.sha256()
     for row in rows:
@@ -109,6 +111,9 @@ def dataset_fingerprint(rows: List[dict]) -> str:
             for e in row['entities']
         )
         h.update(repr((row['text'], spans)).encode('utf-8'))
+        if group_key is not None:
+            h.update(b'\x1e')
+            h.update(repr(row[group_key]).encode('utf-8'))
         h.update(b'\x00')  # 행 경계 — 연접 모호성 방지
     return h.hexdigest()[:16]
 

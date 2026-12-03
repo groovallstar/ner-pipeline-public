@@ -50,15 +50,22 @@ def _pooled_doc(per_entity_f1, overall_f1, dups, n_folds, basis="group"):
 
 
 def _write_run(root, name, config, fold_f1_list, pooled_f1,
-               pooled_overall=0.9, dups=0):
+               pooled_overall=0.9, dups=0, fold_indexes=None):
     """fold{N}/metrics.json + pooled_metrics.json 을 가진 실험 디렉토리 생성."""
     run = root / name
-    for i, per in enumerate(fold_f1_list):
-        fold_dir = run / f"fold{i}"
+    indexes = list(range(len(fold_f1_list))) if fold_indexes is None \
+        else list(fold_indexes)
+    assert len(indexes) == len(fold_f1_list)
+    for fold_index, per in zip(indexes, fold_f1_list):
+        fold_dir = run / f"fold{fold_index}"
         fold_dir.mkdir(parents=True)
         overall = sum(per.values()) / len(per)
         (fold_dir / "metrics.json").write_text(
-            json.dumps(_fold_doc(config, per, overall)), encoding="utf-8")
+            json.dumps(_fold_doc(
+                dict(config, fold_index=fold_index), per, overall
+            )),
+            encoding="utf-8",
+        )
     (run / "pooled_metrics.json").write_text(
         json.dumps(_pooled_doc(pooled_f1, pooled_overall, dups,
                                len(fold_f1_list))),
@@ -130,6 +137,404 @@ class TestCheckComparable:
 
 
 class TestCompare:
+    def test_empty_run_is_invalid_instead_of_raising(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = tmp_path / "cand"
+        cand.mkdir()
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert result["comparable"] is False
+        assert any(
+            "candidate" in issue and "no fold" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_missing_pooled_metrics_is_invalid_instead_of_raising(
+        self, tmp_path
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "pooled_metrics.json").unlink()
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "candidate" in issue and "pooled_metrics.json" in issue
+            and "missing" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_malformed_fold_json_is_invalid_instead_of_raising(
+        self, tmp_path
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "fold1" / "metrics.json").write_text(
+            "{", encoding="utf-8"
+        )
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "candidate" in issue and "fold1/metrics.json" in issue
+            and "invalid JSON" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_non_object_fold_json_is_invalid_instead_of_raising(
+        self, tmp_path
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "fold1" / "metrics.json").write_text(
+            "[]", encoding="utf-8"
+        )
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "candidate" in issue and "fold1/metrics.json" in issue
+            and "JSON object" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_incomplete_fold_set_is_invalid(self, tmp_path):
+        cfg = dict(_CFG, kfold=3)
+        base = _write_run(
+            tmp_path,
+            "base",
+            cfg,
+            [{"ORG": 0.80}, {"ORG": 0.82}, {"ORG": 0.84}],
+            {"ORG": 0.82},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            cfg,
+            [{"ORG": 0.90}, {"ORG": 0.94}],
+            {"ORG": 0.92},
+            fold_indexes=[0, 2],
+        )
+
+        result = compare(base, cand, "ORG", sigma_override={"ORG": 0.01})
+
+        assert result["verdict"] == "INVALID"
+        assert result["comparable"] is False
+        assert any(
+            "fold indexes" in issue and "[0, 1, 2]" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_fold_directory_and_recorded_index_mismatch_is_invalid(
+        self, tmp_path
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        path = cand / "fold1" / "metrics.json"
+        metrics = json.loads(path.read_text(encoding="utf-8"))
+        metrics["fold_index"] = 0
+        path.write_text(json.dumps(metrics), encoding="utf-8")
+
+        result = compare(base, cand, "ORG", sigma_override={"ORG": 0.01})
+
+        assert result["verdict"] == "INVALID"
+        assert result["comparable"] is False
+        assert any(
+            "fold1" in issue and "fold_index 0" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_later_fold_ruler_mismatch_is_invalid(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        path = cand / "fold1" / "metrics.json"
+        metrics = json.loads(path.read_text(encoding="utf-8"))
+        metrics["seed"] = 7
+        path.write_text(json.dumps(metrics), encoding="utf-8")
+
+        result = compare(base, cand, "ORG", sigma_override={"ORG": 0.01})
+
+        assert result["verdict"] == "INVALID"
+        assert result["comparable"] is False
+        assert any(
+            "fold1" in issue and "seed" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_pooled_fold_count_mismatch_is_invalid(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        _patch_pooled(cand, n_folds=1)
+
+        result = compare(base, cand, "ORG", sigma_override={"ORG": 0.01})
+
+        assert result["verdict"] == "INVALID"
+        assert result["comparable"] is False
+        assert any(
+            "pooled n_folds 1" in issue and "declared kfold 2" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    @pytest.mark.parametrize(
+        ("artifact", "field", "value"),
+        [
+            ("fold1", "fold_index", True),
+            ("fold1", "kfold", 2.0),
+            ("pooled", "n_folds", 2.0),
+        ],
+    )
+    def test_fold_count_and_index_fields_require_integers(
+        self, tmp_path, artifact, field, value
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        if artifact == "pooled":
+            _patch_pooled(cand, **{field: value})
+        else:
+            path = cand / artifact / "metrics.json"
+            metrics = json.loads(path.read_text(encoding="utf-8"))
+            metrics[field] = value
+            path.write_text(json.dumps(metrics), encoding="utf-8")
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            field in issue and "must be an integer" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_noncanonical_fold_name_is_invalid(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "fold0").rename(cand / "fold+0")
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "fold+0" in issue and "noncanonical fold artifact" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_extra_noncanonical_fold_artifact_is_invalid(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        extra = cand / "foldbad"
+        extra.mkdir()
+        (extra / "metrics.json").write_text("{", encoding="utf-8")
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "foldbad" in issue and "noncanonical fold artifact" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_extra_canonical_fold_without_metrics_is_invalid(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "fold2").mkdir()
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "fold indexes [0, 1, 2]" in issue
+            and "expected [0, 1]" in issue
+            for issue in result["comparability_issues"]
+        )
+        assert any(
+            "fold2/metrics.json" in issue and "missing" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_metrics_directory_is_invalid_instead_of_raising(self, tmp_path):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        metrics_path = cand / "fold1" / "metrics.json"
+        metrics_path.unlink()
+        metrics_path.mkdir()
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "fold1/metrics.json" in issue and "not a regular file" in issue
+            for issue in result["comparability_issues"]
+        )
+
+    def test_invalid_utf8_metrics_is_invalid_instead_of_raising(
+        self, tmp_path
+    ):
+        base = _write_run(
+            tmp_path,
+            "base",
+            _CFG,
+            [{"ORG": 0.80}, {"ORG": 0.82}],
+            {"ORG": 0.81},
+        )
+        cand = _write_run(
+            tmp_path,
+            "cand",
+            _CFG,
+            [{"ORG": 0.90}, {"ORG": 0.92}],
+            {"ORG": 0.91},
+        )
+        (cand / "fold1" / "metrics.json").write_bytes(b"\xff")
+
+        result = compare(base, cand, "ORG")
+
+        assert result["verdict"] == "INVALID"
+        assert any(
+            "fold1/metrics.json" in issue and "invalid UTF-8" in issue
+            for issue in result["comparability_issues"]
+        )
+
     def test_refuses_mismatched_group_key(self, tmp_path):
         a = _write_run(tmp_path, "a", dict(_CFG, group_key=None),
                        [{"ORG": 0.80}, {"ORG": 0.90}], {"ORG": 0.85})
@@ -469,7 +874,11 @@ def _build_run_from_spec(root, name, spec):
         fold_dir.mkdir(parents=True)
         overall = sum(per.values()) / len(per)
         (fold_dir / "metrics.json").write_text(
-            json.dumps(_fold_doc(spec["cfg"], per, overall)), encoding="utf-8")
+            json.dumps(_fold_doc(
+                dict(spec["cfg"], fold_index=i), per, overall
+            )),
+            encoding="utf-8",
+        )
     pooled = _pooled_doc(spec["pooled"], spec.get("pooled_overall", 0.9),
                          spec.get("dups", 0), len(spec["folds"]),
                          spec.get("basis", "group"))

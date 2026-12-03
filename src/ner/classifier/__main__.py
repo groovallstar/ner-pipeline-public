@@ -175,8 +175,8 @@ def main():
     validate_group_key(rows, group_key)
     n_rows, n_groups = group_stats(rows, group_key)
     # 지문·stratify 는 비교 유효성 게이트(validity)의 '자' 를 이룬다 —
-    # 지문은 test gold 정체성(내용·순서), stratify 는 fold 멤버십을 결정한다.
-    data_fp = dataset_fingerprint(rows)
+    # 지문은 test gold와 그룹 값의 정체성, stratify는 fold 멤버십을 결정한다.
+    data_fp = dataset_fingerprint(rows, group_key=group_key)
     stratify = not args.no_stratify
     logger.info(
         'Split units: %d rows -> %d groups (group_key=%s), fingerprint=%s',

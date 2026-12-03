@@ -97,24 +97,24 @@ def load_run_metrics(run_dir, expect_lang=None):
 def rederive_split(m):
     """run 이 기록한 인자로 분할을 다시 유도하고 run 과 일치하는지 검사한다.
 
-    지문은 데이터 내용(정답·순서)의 동일성을, 크기 대조는 유도 경로의 동일성을
-    본다. 둘 중 하나만 봐서는 "같은 파일을 다르게 잘랐다"와 "다른 파일을 같은
-    비율로 잘랐다"를 구별하지 못한다.
+    지문은 데이터 내용(정답·순서·선택한 그룹 값)의 동일성을, 크기 대조는 유도
+    경로의 동일성을 본다. 둘 중 하나만 봐서는 "같은 파일을 다르게 잘랐다"와
+    "다른 파일을 같은 비율로 잘랐다"를 구별하지 못한다.
     """
     data_path = m['data_path']
     if not os.path.exists(data_path):
         raise SystemExit(f'Error: dataset not found: {data_path}')
     rows = load_jsonl(data_path)
 
-    fp = dataset_fingerprint(rows)
+    group_key = m['group_key']
+    group_key = None if group_key in (None, 'none') else group_key
+    fp = dataset_fingerprint(rows, group_key=group_key)
     if fp != m['data_fingerprint']:
         raise SystemExit(
             f'Error: dataset fingerprint mismatch — run recorded '
             f"{m['data_fingerprint']}, current file is {fp}. The dataset "
             'changed since the run; re-train before packaging')
 
-    group_key = m['group_key']
-    group_key = None if group_key in (None, 'none') else group_key
     train_rows, valid_rows, test_rows = split_train_valid_test(
         rows, m['valid_ratio'], m['test_ratio'], m['seed'],
         group_key=group_key,

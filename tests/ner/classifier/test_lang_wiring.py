@@ -8,8 +8,10 @@
 argparse 가 인자 파싱 단계에서 끝내며 허용 목록을 그대로 뱉으므로, 학습을
 시작하지 않고도 계약을 읽을 수 있다.
 """
+import json
 import os
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,3 +80,68 @@ def test_lang_option_accepts_exactly_the_supported_languages(
     listed = re.search(r'--lang \{([^}]*)\}', message)
     assert listed, message
     assert set(listed.group(1).split(',')) == set(SUPPORTED)
+
+
+def test_main_fingerprint_binds_group_values(tmp_path, monkeypatch):
+    """CLI가 같은 gold의 다른 그룹 구성을 서로 다른 provenance로 기록한다."""
+    datasets = {
+        'first.jsonl': [
+            {'text': 'a', 'entities': [], 'orig': 'g1'},
+            {'text': 'b', 'entities': [], 'orig': 'g1'},
+            {'text': 'c', 'entities': [], 'orig': 'g2'},
+            {'text': 'd', 'entities': [], 'orig': 'g2'},
+        ],
+        'second.jsonl': [
+            {'text': 'a', 'entities': [], 'orig': 'g1'},
+            {'text': 'b', 'entities': [], 'orig': 'g2'},
+            {'text': 'c', 'entities': [], 'orig': 'g1'},
+            {'text': 'd', 'entities': [], 'orig': 'g2'},
+        ],
+    }
+    monkeypatch.setattr(
+        'ner.classifier.__main__.load_jsonl', lambda path: datasets[path]
+    )
+    monkeypatch.setattr(
+        'ner.classifier.__main__.split_train_valid_test',
+        lambda rows, *args, **kwargs: (rows[:2], rows[2:3], rows[3:]),
+    )
+    monkeypatch.setattr(
+        'ner.classifier.__main__.load_tokenizer',
+        lambda name: SimpleNamespace(is_fast=True),
+    )
+    monkeypatch.setattr(
+        'ner.classifier.__main__.encode_dataset',
+        lambda *args, **kwargs: ([], []),
+    )
+    monkeypatch.setattr(
+        'ner.classifier.__main__.fine_tune',
+        lambda **kwargs: (0.0, str(tmp_path / 'best')),
+    )
+    score = {
+        'overall': {'precision': 0.0, 'recall': 0.0, 'f1': 0.0,
+                    'support': 0},
+        'per_entity': {},
+    }
+    monkeypatch.setattr(
+        'ner.classifier.__main__.evaluate_model',
+        lambda **kwargs: {'strict': score, 'relaxed': score},
+    )
+
+    fingerprints = []
+    for data_name in datasets:
+        output_dir = tmp_path / data_name
+        monkeypatch.setattr(
+            'sys.argv',
+            [
+                'ner.classifier', '--lang', 'ko', '--data', data_name,
+                '--model-name', 'stub', '--output-dir', str(output_dir),
+                '--group-key', 'orig',
+            ],
+        )
+        main()
+        metrics = json.loads(
+            (output_dir / 'metrics.json').read_text(encoding='utf-8')
+        )
+        fingerprints.append(metrics['data_fingerprint'])
+
+    assert fingerprints[0] != fingerprints[1]

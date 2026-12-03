@@ -287,8 +287,14 @@ ko·en 요청의 40~50% 가 500** 이었다.
 레벨은 `NER_SERVER_LOG_LEVEL`(기본 INFO)로 조정한다 — 요청별 상세가 필요하면
 `DEBUG`. uvicorn 기본 액세스 로그는 꺼서(`access_log=False`) 요청 라인을
 `RequestLogMiddleware` 가 단독 소유한다(요청당 이중 로그 방지).
+번역 서버와 라벨러의 OpenAI SDK 3은 HTTPS 요청을 보낼 때 기본적으로 시스템 CA 저장소를 사용한다.
+호스트와 컨테이너의 신뢰 목록은 각 운영체제에서 갱신한다. 특정 PEM 번들이 필요하면
+프로세스의 `SSL_CERT_FILE`에 그 경로를 지정한다. 이전 certifi 신뢰 목록을 계속 사용할 때는
+해당 환경에서 `uv run --frozen python -m certifi`가 출력하는 경로를 사용한다.
+`SSL_CERT_FILE`을 설정하지 않으면 `SSL_CERT_DIR`로 인증서 디렉터리를 지정할 수도 있다.
+
 번역 객체의 생성·모델 조회·completion 호출 구간에는 ContextVar 기반 필터가
-`openai`·`httpx`·`httpcore`의 SDK 진단 레코드를 차단한다. 이미 생성된 발신
+`openai`·`httpx2`·`httpcore2`·`httpx`·`httpcore`의 SDK 진단 레코드를 차단한다. 이미 생성된 발신
 로거와 현재 출력 핸들러에 필터를 적용하므로 명시적인 하위 DEBUG 설정도
 처리한다. 필터는 번역 구간 밖의 로그를 막지 않고 기존 ERROR 같은 더 엄격한
 레벨을 낮추지 않는다. SDK 최초 import가 명시적 레벨을 낮추면 그 레벨만 복구한다.

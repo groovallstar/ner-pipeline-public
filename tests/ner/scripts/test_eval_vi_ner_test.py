@@ -27,9 +27,9 @@ def test_relative_path_is_rejected():
 
 
 def test_defaults_point_at_the_deployment_layout():
-    assert DEFAULT_MODEL_DIR == '/data/ner/vi/model'
-    assert DEFAULT_TEST == '/data/ner/vi/data/test.jsonl'
-    assert DEFAULT_THRESHOLDS == '/data/ner/vi/thresholds.json'
+    assert DEFAULT_MODEL_DIR == '/data/gov-rnd/ner/vi/model'
+    assert DEFAULT_TEST == '/data/gov-rnd/ner/vi/data/test.jsonl'
+    assert DEFAULT_THRESHOLDS == '/data/gov-rnd/ner/vi/thresholds.json'
 
 
 def test_every_row_is_evaluated_by_default():

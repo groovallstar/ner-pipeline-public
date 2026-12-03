@@ -75,7 +75,7 @@ def _make_run(tmp_path, lang, model_name, **overrides):
         'lang': lang,
         'model_name': model_name,
         'data_path': data_path,
-        'data_fingerprint': dataset_fingerprint(rows),
+        'data_fingerprint': dataset_fingerprint(rows, group_key='id'),
         'n_rows': len(rows),
         'n_groups': len(rows),
         'group_key': 'id',

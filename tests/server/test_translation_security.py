@@ -4,7 +4,7 @@ import logging
 import os
 import traceback
 
-import httpx
+import httpx2
 import openai
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +21,7 @@ def backend_client(monkeypatch):
     clients = []
 
     def install(callback):
-        transport = httpx.Client(transport=httpx.MockTransport(callback))
+        transport = httpx2.Client(transport=httpx2.MockTransport(callback))
         clients.append(transport)
         monkeypatch.setattr(openai, 'OpenAI', lambda **kw: original(
             **kw, http_client=transport, max_retries=0))
@@ -34,13 +34,14 @@ def backend_client(monkeypatch):
 def test_explicit_child_debug_is_private_only_during_translation(
         backend_client, caplog):
     def backend(request):
-        logging.getLogger('httpcore.http11').debug('fixture-wire-secret')
-        return httpx.Response(401, json={'error': {
+        for name in names:
+            logging.getLogger(name).debug('fixture-wire-secret')
+        return httpx2.Response(401, json={'error': {
             'message': 'fixture-error-secret'}},
             headers={'X-Fixture': 'fixture-header-secret'})
 
     backend_client(backend)
-    names = ('openai._base_client', 'httpcore.http11')
+    names = ('openai._base_client', 'httpcore.http11', 'httpx2', 'httpcore2.http11')
     before = {name: logging.getLogger(name).level for name in names}
     try:
         for name in names:
@@ -66,7 +67,7 @@ def test_explicit_child_debug_is_private_only_during_translation(
 
 
 def test_constructor_preserves_stricter_logger_policy():
-    names = ('openai', 'httpx', 'httpcore')
+    names = ('openai', 'httpx', 'httpcore', 'httpx2', 'httpcore2')
     before = {name: logging.getLogger(name).level for name in names}
     try:
         for name in names:
@@ -115,8 +116,8 @@ def test_configured_key_reaches_both_requests_with_other_ambient_headers(
         assert request.headers['authorization'] == 'Bearer configured-key'
         paths.append(request.url.path)
         if request.url.path == '/v1/models':
-            return httpx.Response(200, json={'object': 'list', 'data': []})
-        return httpx.Response(200, json={'choices': [
+            return httpx2.Response(200, json={'object': 'list', 'data': []})
+        return httpx2.Response(200, json={'choices': [
             {'message': {'content': 'translation'}}]})
 
     backend_client(backend)
@@ -136,8 +137,8 @@ def test_configured_key_reaches_both_requests_with_other_ambient_headers(
 def test_malformed_success_returns_safe_503(backend_client, caplog, body):
     def backend(request):
         if isinstance(body, str):
-            return httpx.Response(200, text=body)
-        return httpx.Response(200, json=body)
+            return httpx2.Response(200, text=body)
+        return httpx2.Response(200, json=body)
 
     backend_client(backend)
     translator = LLMTranslator('http://fixture.invalid/v1', 'model', 'key')
@@ -150,7 +151,7 @@ def test_malformed_success_returns_safe_503(backend_client, caplog, body):
 
 
 def test_empty_completion_string_remains_valid(backend_client):
-    backend_client(lambda request: httpx.Response(200, json={
+    backend_client(lambda request: httpx2.Response(200, json={
         'choices': [{'message': {'content': ''}}]}))
     translator = LLMTranslator('http://fixture.invalid/v1', 'model', 'key')
     with TestClient(create_app(object(), ServerConfig(), translator)) as api:
@@ -169,7 +170,7 @@ def test_empty_completion_string_remains_valid(backend_client):
 ])
 def test_model_list_basic_shape_controls_availability(
         backend_client, caplog, body, expected):
-    backend_client(lambda request: httpx.Response(200, json=body))
+    backend_client(lambda request: httpx2.Response(200, json=body))
     translator = LLMTranslator('http://fixture.invalid/v1', 'model', 'key')
     with TestClient(create_app(object(), ServerConfig(), translator)) as api:
         response = api.get('/v1/translate/status')
